@@ -2,6 +2,7 @@ package com.lenshub.controller;
 
 import com.lenshub.dto.CreateRentalRequest;
 import com.lenshub.dto.ExtendRentalRequest;
+import com.lenshub.dto.ReturnRentalRequest;
 import com.lenshub.model.Rental;
 import com.lenshub.service.RentalService;
 import java.util.List;
@@ -49,5 +50,12 @@ public class RentalController {
       @RequestBody(required = false) ExtendRentalRequest request) {
     String newEndDate = request != null ? request.getNewEndDate() : null;
     return rentalService.extendRental(id, newEndDate);
+  }
+
+  @PostMapping("/{id}/return")
+  public Map<String, Object> returnRental(
+      @PathVariable Long id,
+      @RequestBody(required = false) ReturnRentalRequest request) {
+    return rentalService.returnRental(id, request != null ? request.getDamageFee() : null);
   }
 }

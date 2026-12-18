@@ -54,3 +54,20 @@ export async function extendRental(id, newEndDate) {
     })
   );
 }
+
+export async function returnRental(id, damageFee = 0) {
+  return parseResponse(
+    await fetch(`/api/rentals/${id}/return`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ damageFee }),
+    })
+  );
+}
+
+export async function fetchReturnReport(from, to) {
+  const params = new URLSearchParams();
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  return parseResponse(await fetch(`/api/reports/returns?${params.toString()}`));
+}
