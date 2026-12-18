@@ -4,14 +4,17 @@ import com.lenshub.dto.CreateRentalRequest;
 import com.lenshub.exception.ApiException;
 import com.lenshub.model.Device;
 import com.lenshub.model.DeviceCategory;
+import com.lenshub.model.ExtensionLog;
 import com.lenshub.model.Rental;
 import com.lenshub.model.RentalStatus;
 import com.lenshub.repository.DeviceRepository;
+import com.lenshub.repository.ExtensionLogRepository;
 import com.lenshub.repository.RentalRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -20,18 +23,24 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class RentalService {
   public static final int MAX_RENTAL_DAYS = 14;
+  public static final int MAX_EXTENSION_COUNT = 2;
+  public static final int MAX_ADDED_DAYS = 7;
+  public static final int FULL_PRICE_ADDED_DAYS = 3;
   private static final List<RentalStatus> ACTIVE_STATUSES = List.of(RentalStatus.RESERVED, RentalStatus.PICKED_UP);
 
   private final RentalRepository rentalRepository;
   private final DeviceRepository deviceRepository;
+  private final ExtensionLogRepository extensionLogRepository;
   private final String configuredToday;
 
   public RentalService(
       RentalRepository rentalRepository,
       DeviceRepository deviceRepository,
+      ExtensionLogRepository extensionLogRepository,
       @Value("${lenshub.today:2026-12-21}") String configuredToday) {
     this.rentalRepository = rentalRepository;
     this.deviceRepository = deviceRepository;
+    this.extensionLogRepository = extensionLogRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -159,5 +168,61 @@ public class RentalService {
     }
     rental.setStatus(RentalStatus.PICKED_UP);
     return rentalRepository.save(rental);
+  }
+
+  public Map<String, Object> getRentalDetail(Long rentalId) {
+    Rental rental = findRental(rentalId);
+    List<ExtensionLog> history = extensionLogRepository.findByRentalIdOrderByIdAsc(rentalId);
+    return Map.of("rental", rental, "history", history);
+  }
+
+  @Transactional
+  public Map<String, Object> extendRental(Long rentalId, String rawNewEndDate) {
+    LocalDate newEndDate = parseStrictDate(rawNewEndDate, "newEndDate");
+    Rental rental = findRental(rentalId);
+    if (rental.getStatus() != RentalStatus.RESERVED && rental.getStatus() != RentalStatus.PICKED_UP) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only RESERVED or PICKED_UP rentals can be extended");
+    }
+    LocalDate oldEndDate = rental.getEndDate();
+    if (!newEndDate.isAfter(oldEndDate)) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "newEndDate must be after the current endDate");
+    }
+    int addedDays = (int) ChronoUnit.DAYS.between(oldEndDate, newEndDate);
+    if (addedDays > MAX_ADDED_DAYS) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "One extension adds at most 7 days");
+    }
+    LocalDate today = getToday();
+    if (oldEndDate.isBefore(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Rental is overdue; return it instead of extending");
+    }
+    if (rental.getExtensionCount() >= MAX_EXTENSION_COUNT) {
+      throw new ApiException(HttpStatus.CONFLICT, "Maximum extension limit (2) reached");
+    }
+    if (hasConflict(rental.getDevice().getId(), rental.getId(), oldEndDate.plusDays(1), newEndDate)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Device is booked by another rental in the extra days");
+    }
+
+    int dailyRate = rental.getDevice().getDailyRate();
+    int fullPriceDays = Math.min(addedDays, FULL_PRICE_ADDED_DAYS);
+    int discountedDays = Math.max(0, addedDays - FULL_PRICE_ADDED_DAYS);
+    int discountedDailyRate = (int) Math.round(dailyRate * 0.8);
+    int fee = fullPriceDays * dailyRate + discountedDays * discountedDailyRate;
+
+    rental.setEndDate(newEndDate);
+    rental.setExtensionCount(rental.getExtensionCount() + 1);
+    rental.setExtensionFee(rental.getExtensionFee() + fee);
+    Rental saved = rentalRepository.save(rental);
+
+    ExtensionLog log = new ExtensionLog();
+    log.setRentalId(rentalId);
+    log.setOldEndDate(oldEndDate);
+    log.setNewEndDate(newEndDate);
+    log.setAddedDays(addedDays);
+    log.setFee(fee);
+    log.setCreatedAt(today);
+    extensionLogRepository.save(log);
+
+    List<ExtensionLog> history = extensionLogRepository.findByRentalIdOrderByIdAsc(rentalId);
+    return Map.of("rental", saved, "fee", fee, "history", history);
   }
 }
